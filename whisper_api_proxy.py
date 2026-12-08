@@ -76,7 +76,14 @@ def warmup_local_engines():
         print("Modell-Warmup beim Start deaktiviert (warmup_on_startup = False)", flush=True)
         return
 
-    if getattr(config, "cohere2_enabled", False):
+    # Nur Engines laden, die laut fallback_order überhaupt vorgesehen sind.
+    # Ein __enabled = True allein reicht nicht, sonst würden alte Configs
+    # weiterhin Parakeet/Whistle herunterladen, obwohl sie nicht genutzt werden.
+    order = getattr(config, "fallback_order", ["cohere2"]) or ["cohere2"]
+    if isinstance(order, str):
+        order = [order]
+
+    if "cohere2" in order and getattr(config, "cohere2_enabled", False):
         if cohere_transcriber.available():
             print("Cohere2: lade Modellgewichte …", flush=True)
             if cohere_transcriber.warmup():
@@ -86,7 +93,7 @@ def warmup_local_engines():
         else:
             print("Cohere2: übersprungen (nicht installiert)", flush=True)
 
-    if getattr(config, "whistle_enabled", False):
+    if "whistle" in order and getattr(config, "whistle_enabled", False):
         if whistle_transcriber.available():
             print("Whistle: lade Modellgewichte …", flush=True)
             if whistle_transcriber.warmup():
@@ -96,7 +103,7 @@ def warmup_local_engines():
         else:
             print("Whistle: übersprungen (nicht installiert)", flush=True)
 
-    if getattr(config, "parakeet_enabled", False):
+    if "parakeet" in order and getattr(config, "parakeet_enabled", False):
         if parakeet_transcriber.available():
             print("Parakeet: lade Modellgewichte …", flush=True)
             if parakeet_transcriber.warmup(

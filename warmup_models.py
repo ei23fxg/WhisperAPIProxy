@@ -16,7 +16,11 @@ import whistle_transcriber
 def main() -> int:
     ok = True
 
-    if getattr(config, "cohere2_enabled", False):
+    order = getattr(config, "fallback_order", ["cohere2"]) or ["cohere2"]
+    if isinstance(order, str):
+        order = [order]
+
+    if "cohere2" in order and getattr(config, "cohere2_enabled", False):
         if cohere_transcriber.available():
             print("Loading Cohere Transcribe 2 …", flush=True)
             if cohere_transcriber.warmup():
@@ -27,7 +31,7 @@ def main() -> int:
         else:
             print("Cohere2 skipped (crispasr not installed)", flush=True)
 
-    if getattr(config, "parakeet_enabled", False):
+    if "parakeet" in order and getattr(config, "parakeet_enabled", False):
         if parakeet_transcriber.available():
             print("Loading Parakeet (int8, CPU) …", flush=True)
             if parakeet_transcriber.warmup(
@@ -41,7 +45,7 @@ def main() -> int:
         else:
             print("Parakeet skipped (onnx-asr not installed)", flush=True)
 
-    if getattr(config, "whistle_enabled", False):
+    if "whistle" in order and getattr(config, "whistle_enabled", False):
         if whistle_transcriber.available():
             print("Loading Whistle …", flush=True)
             if whistle_transcriber.warmup():

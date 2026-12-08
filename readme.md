@@ -24,7 +24,9 @@ This project provides an (OpenAI-compatible) proxy API for audio transcriptions.
 
 **Cohere Transcribe 2 Nano is the default local engine.** Parakeet and Whistle
 are optional legacy fallbacks: they are disabled by default and only needed if
-you want additional fallbacks besides Cohere 2.
+you want additional fallbacks besides Cohere 2. An engine is only used (and
+warmed up) when it is listed in `fallback_order` and its `<name>_enabled` flag
+is `True`.
 
 If the Whisper WebUI is unreachable or returns nothing, the proxy tries local
 engines in the order defined by `config.fallback_order` — and only then OpenAI
@@ -239,9 +241,10 @@ attempt (for ei23: `volumes/whisper-proxy/config.py`), delete it first.
 
 ### Startup and model warmup
 
-Enabled local engines load their weights during startup, before the API accepts
-requests. The first transcription therefore does not have to wait for a model
-download or session setup.
+Enabled local engines that are listed in `fallback_order` load their weights
+during startup, before the API accepts requests. The first transcription
+therefore does not have to wait for a model download or session setup. Engines
+that are enabled but not in `fallback_order` are not loaded.
 
 - **First start:** downloads the Cohere 2 Q4_K weights (~284 MB) and can take a
   few minutes. The optional legacy engines add ~640 MB (Parakeet) and 16.9 MB
