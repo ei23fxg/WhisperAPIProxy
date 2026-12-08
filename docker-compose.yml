@@ -47,6 +47,7 @@ services:
       # error.log
       - proxy_logs:/app/logs
       # Modellgewichte: benannte Volumes, bleiben bei Rebuilds erhalten.
+      # hf_cache: Cohere 2 (GGUF) + Parakeet; cactus_cache: Whistle.
       # Alternativ als Bind-Mount, z. B.:
       #   - ./models/hf:/root/.cache/huggingface
       #   - ./models/cactus:/root/.cache/cactus-needle
@@ -69,8 +70,9 @@ services:
       timeout: 5s
       retries: 3
       # Beim ersten Start werden die Modellgewichte geladen, bevor uvicorn
-      # Requests annimmt. Das kann bei ~660 MB Download einige Minuten dauern.
-      start_period: 600s
+      # Requests annimmt. Cohere2 + Parakeet sind zusammen ~900 MB; das kann
+      # bei langsamer Leitung einige Minuten dauern.
+      start_period: 900s
 
     logging:
       driver: json-file

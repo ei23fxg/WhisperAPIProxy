@@ -7,10 +7,23 @@
 
 whisper_webui_host = "http://localhost:7860/"
 
-# --- Lokale Fallback-Engines (CPU) -------------------------------------
+# --- Lokale Fallback-Engines -------------------------------------------
 # Reihenfolge, in der lokale Engines probiert werden, bevor OpenAI genutzt
 # wird. Jede Engine lässt sich mit <name>_enabled = False abschalten.
-fallback_order = ["parakeet", "whistle"]
+fallback_order = ["cohere2", "parakeet", "whistle"]
+
+# Cohere Transcribe 2 (Nano 0,45B / 2B) über CrispASR/GGML:
+# 14 Sprachen, 10-ms-Wortzeitstempel, CPU oder GPU. Default ist Nano Q4_K
+# (~284 MB), das auf CPU schnell und trotzdem sehr genau ist.
+# Das GGUF wird beim ersten Start aus dem HuggingFace-Hub geladen.
+#   pip install crispasr
+cohere2_enabled = True
+cohere2_model = "nano"          # "nano" oder "2b"
+cohere2_quant = "q4_k"          # f16, q8_0, q6_k, q5_k, q5_0, q4_k
+cohere2_language = None         # None = automatisch; für kurze Clips z.B. "de"
+cohere2_threads = 4             # 4-8; mehr bringt auf x86 kaum etwas
+cohere2_device = "cpu"          # cpu/cuda/vulkan/hip (GPU-Wheel nötig)
+cohere2_model_path = ""         # optional: vorhandene .gguf statt Download
 
 # Parakeet TDT 0.6B v3: genauer bei Zahlen/Domains, ~640 MB int8.
 #   pip install onnx-asr onnxruntime

@@ -1,4 +1,5 @@
-# Whisper-API-Proxy mit lokalen Fallback-Engines (Parakeet/Whistle)
+# Whisper-API-Proxy mit lokalen Fallback-Engines
+# (Cohere Transcribe 2, Parakeet, Whistle)
 FROM python:3.11-slim
 
 # Konfiguration liegt im (beschreibbaren) Verzeichnis-Mount; der Entrypoint

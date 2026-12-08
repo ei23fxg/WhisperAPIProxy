@@ -32,3 +32,5 @@ cactus-needle[mic]
 # lokale Fallback-Engines
 onnx-asr
 onnxruntime
+# Cohere Transcribe 2 via CrispASR (CPU-Wheel, Linux x86_64/arm64)
+crispasr==0.8.57; sys_platform == "linux" and (platform_machine == "x86_64" or platform_machine == "aarch64")

@@ -11,6 +11,7 @@ import threading
 import time
 from gradio_client import Client, handle_file
 from typing import Optional
+import cohere_transcriber
 import parakeet_transcriber
 import whistle_transcriber
 
@@ -74,6 +75,16 @@ def warmup_local_engines():
     if not getattr(config, "warmup_on_startup", True):
         print("Modell-Warmup beim Start deaktiviert (warmup_on_startup = False)", flush=True)
         return
+
+    if getattr(config, "cohere2_enabled", False):
+        if cohere_transcriber.available():
+            print("Cohere2: lade Modellgewichte …", flush=True)
+            if cohere_transcriber.warmup():
+                print("Cohere2: bereit", flush=True)
+            else:
+                print("Cohere2: Laden fehlgeschlagen", flush=True)
+        else:
+            print("Cohere2: übersprungen (nicht installiert)", flush=True)
 
     if getattr(config, "whistle_enabled", True):
         if whistle_transcriber.available():
@@ -151,6 +162,12 @@ def transcribe_with_openai(audio_file, model: str, client_id: str, srt_format: b
 
 def _run_local_engine(name: str, audio_file, srt: bool):
     """Eine lokale Engine ausführen (Text oder SRT); None, wenn sie nicht kann."""
+    if name == "cohere2":
+        lang = getattr(config, "cohere2_language", None)
+        if srt:
+            return cohere_transcriber.transcribe_srt(audio_file, language=lang)
+        return cohere_transcriber.transcribe(audio_file, language=lang)
+
     if name == "parakeet":
         model = getattr(config, "parakeet_model", parakeet_transcriber.DEFAULT_MODEL)
         quant = getattr(config, "parakeet_quantization", parakeet_transcriber.DEFAULT_QUANT)
@@ -171,12 +188,17 @@ def transcribe_with_local_fallback(audio_file, client_id: str, srt: bool = False
     """Lokale Fallbacks in konfigurierter Reihenfolge, bevor OpenAI genutzt wird.
 
     `fallback_order` in config.py bestimmt die Reihenfolge, z. B.
-    ["parakeet", "whistle"]. Jede Engine kann mit `<name>_enabled = False`
-    abgeschaltet werden. Mit srt=True kommt SRT zurück (Wort-Zeitstempel).
+    ["cohere2", "parakeet", "whistle"]. Jede Engine kann mit
+    `<name>_enabled = False` abgeschaltet werden. Mit srt=True kommt SRT
+    zurück (Wort-Zeitstempel).
     """
-    order = getattr(config, "fallback_order", ["parakeet", "whistle"])
+    order = getattr(config, "fallback_order", ["cohere2", "parakeet", "whistle"])
     for name in order:
-        module = {"parakeet": parakeet_transcriber, "whistle": whistle_transcriber}.get(name)
+        module = {
+            "cohere2": cohere_transcriber,
+            "parakeet": parakeet_transcriber,
+            "whistle": whistle_transcriber,
+        }.get(name)
         if module is None:
             log_error(client_id, f"Unbekannte Fallback-Engine: {name}")
             continue
@@ -405,6 +427,7 @@ def log_usage(client_id, duration, api_type):
 async def get_local_service_status(client_data: tuple = Depends(verify_api_key)):
     """Checks and returns the availability status of the local transcription service."""
     engines = {
+        "cohere2": cohere_transcriber.available(),
         "whistle": whistle_transcriber.available(),
         "parakeet": parakeet_transcriber.available(),
     }

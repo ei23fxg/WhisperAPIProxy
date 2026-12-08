@@ -8,12 +8,24 @@ volumes without starting the service, e.g.:
 """
 
 from config_loader import config
+import cohere_transcriber
 import parakeet_transcriber
 import whistle_transcriber
 
 
 def main() -> int:
     ok = True
+
+    if getattr(config, "cohere2_enabled", False):
+        if cohere_transcriber.available():
+            print("Loading Cohere Transcribe 2 …", flush=True)
+            if cohere_transcriber.warmup():
+                print("Cohere2 ready", flush=True)
+            else:
+                ok = False
+                print("Cohere2 failed to load", flush=True)
+        else:
+            print("Cohere2 skipped (crispasr not installed)", flush=True)
 
     if getattr(config, "parakeet_enabled", True):
         if parakeet_transcriber.available():

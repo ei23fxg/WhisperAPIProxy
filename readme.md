@@ -4,10 +4,11 @@ This project provides an (OpenAI-compatible) proxy API for audio transcriptions,
 
 ## Features
 
-*   **Audio Transcription:** Transcribes audio files using either a local Whisper WebUI or the OpenAI API.
+*   **Audio Transcription:** Transcribes audio files using a local Whisper WebUI, one of the local fallback engines, or the OpenAI API.
 *   **Local Service Check:** Periodically checks the availability of the local Whisper WebUI service.
-*   **Whistle-Fallback (CPU):** If the Whisper WebUI is down or returns nothing, transcription falls back to Cactus Whistle (16.9 MB, runs on the CPU, 7 languages) before any paid API is used.
-*   **Fallback chain:** local Whisper WebUI → Whistle (CPU) → OpenAI (only if `allow_openai` is set for the client).
+*   **Whistle-Fallback (CPU):** If the Whisper WebUI is down or returns nothing, transcription falls back to the local engines before any paid API is used.
+*   **Cohere Transcribe 2 (CPU/GPU):** Cohere's 14-language model via [CrispASR](https://github.com/CrispStrobe/CrispASR), default Nano Q4_K (~284 MB) with 10 ms word timestamps.
+*   **Fallback chain:** local Whisper WebUI → Cohere 2 → Parakeet → Whistle → OpenAI (only if `allow_openai` is set for the client).
 *   **API Key Authentication:** Authenticates clients using API keys.
 *   **Usage Logging:** Logs API usage by client, tracking usage of both the local API and the OpenAI API.
 *   **Client-specific OpenAI API Usage Control:** Allows disabling OpenAI API usage for individual clients.
@@ -19,18 +20,25 @@ This project provides an (OpenAI-compatible) proxy API for audio transcriptions,
 *   **Ready for Home Assistant:** Works as a local STT backend via the OpenAI-compatible API, e.g. with [ha-openai-whisper-stt-api](https://github.com/fabio-garavini/ha-openai-whisper-stt-api).
 *   **ei23 DIY Smart Home:** A ready-to-use compose template is included in [`examples/diy-smart-home/`](examples/diy-smart-home/whisper-proxy.yml).
 
-## Local Fallback Engines (CPU)
+## Local Fallback Engines
 
 If the Whisper WebUI is unreachable or returns nothing, the proxy tries local
 engines in the order defined by `config.fallback_order` — and only then OpenAI
 (and only if `allow_openai` is enabled for the client):
 
 ```text
-Whisper WebUI (GPU)  →  Parakeet (CPU)  →  Whistle (CPU)  →  OpenAI
+Whisper WebUI (GPU) → Cohere 2 (CPU/GPU) → Parakeet (CPU) → Whistle (CPU) → OpenAI
 ```
 
 ```python
-fallback_order = ["parakeet", "whistle"]
+fallback_order = ["cohere2", "parakeet", "whistle"]
+
+cohere2_enabled = True
+cohere2_model = "nano"          # "nano" (0.45B) or "2b"
+cohere2_quant = "q4_k"          # default: ~284 MB, fast on CPU
+cohere2_language = None         # None = auto-detect, or e.g. "de"
+cohere2_threads = 4
+cohere2_device = "cpu"          # cpu/cuda/vulkan/hip (GPU wheel required)
 
 parakeet_enabled = True
 parakeet_model = "nemo-parakeet-tdt-0.6b-v3"
@@ -49,18 +57,51 @@ warmup_on_startup = True
 Installing the local engines:
 
 ```bash
-pip install onnx-asr onnxruntime          # Parakeet (~640 MB int8)
-pip install "cactus-needle[mic]"          # Whistle (~17 MB)
+pip install crispasr                     # Cohere 2 (model downloaded on first use)
+pip install onnx-asr onnxruntime         # Parakeet (~640 MB int8)
+pip install "cactus-needle[mic]"         # Whistle (~17 MB)
 ```
 
-Both are optional: if a package is missing, that engine is skipped. The status
-is available at `GET /v1/local_service_status` (`whistle`, `parakeet`).
+All engines are optional: if a package is missing, that engine is skipped. The
+status is available at `GET /v1/local_service_status` (`cohere2`, `whistle`,
+`parakeet`).
+
+### Cohere Transcribe 2
+
+Cohere Transcribe 2 runs through CrispASR (C++/ggml) with Python bindings and
+needs no PyTorch. The default is **Nano Q4_K** (~284 MB), which is fast on CPU
+and still very accurate. Other options:
+
+| Model | Quant | Size | Notes |
+|---|---|---|---|
+| `nano` | `q4_k` | 284 MB | **default**, fastest on CPU |
+| `nano` | `q8_0` | 504 MB | reference-ish quality, slower |
+| `nano` | `f16` | 919 MB | full precision |
+| `2b` | `q8_0` | 2.3 GB | larger model, best quality |
+
+The GGUF is downloaded from HuggingFace on first use and cached in
+`~/.cache/huggingface` (the `hf_cache` volume in Docker). Set
+`cohere2_model_path = "/path/to/model.gguf"` to use an existing file or run
+fully offline.
+
+- **Languages:** 14, or automatic detection. Auto-detection is reliable from
+  ~4 s of audio; for short voice commands set `cohere2_language = "de"` (or
+  your language) explicitly.
+- **Timestamps:** word timestamps at 10 ms, used for `srt_format=true` /
+  `response_format=srt`.
+- **GPU:** CPU is the default. For CUDA/Vulkan/HIP install the matching
+  CrispASR wheel and set `cohere2_device`; the proxy retries on CPU if the GPU
+  session cannot be opened.
+- **Long audio:** CrispASR chunks audio > 35 s internally and keeps word times
+  continuous.
+- **Log noise:** CrispASR prints a one-time `repack:` block while loading the
+  quantized model; this is normal and not an error.
 
 ### SRT / timestamps
 
-Both engines return timestamps (Parakeet token times, Whistle word times). Set
-`srt_format=true` in the request to get SRT — the same response format as the
-Whisper WebUI path:
+All engines return timestamps (Cohere 2 word times at 10 ms, Parakeet token
+times, Whistle word times). Set `srt_format=true` in the request to get SRT —
+the same response format as the Whisper WebUI path:
 
 ```srt
 1
@@ -79,24 +120,30 @@ Grouping: line breaks at `.`/`!`/`?`, after 42 characters or 3 s
 
 | Engine | Path | Size |
 |---|---|---|
+| Cohere 2 (CrispASR) | `~/.cache/huggingface/hub/models--cstr--cohere-transcribe-2.0-nano-GGUF/` | 284 MB (q4_k) / 504 MB (q8_0) |
 | Parakeet (onnx-asr) | `~/.cache/huggingface/hub/models--istupakov--parakeet-tdt-0.6b-v3-onnx/` | ~640 MB (int8) |
 | Whistle (cactus-needle) | `~/.cache/cactus-needle/whistle/2.0.0/whistle.cact` | 16.9 MB |
 
-On first use, Whistle is downloaded via the HuggingFace Hub
-(`Cactus-Compute/whistle`) and additionally copied into the cactus-needle cache.
+On first use, Cohere 2 is downloaded from the HuggingFace Hub
+(`cstr/cohere-transcribe-2.0-nano-GGUF`) and Whistle from
+(`Cactus-Compute/whistle`); Whistle is additionally copied into the
+cactus-needle cache.
 
 Override:
-- Parakeet: set `HF_HOME` or `HF_HUB_CACHE`
+- Cohere 2: `cohere2_model_path=/path/to/model.gguf`, or `HF_HOME` / `HF_HUB_CACHE`
+- Parakeet: `HF_HOME` or `HF_HUB_CACHE`
 - Whistle: `NEEDLE_WHISTLE_WEIGHTS=/path/to/whistle.cact`
 
-**Docker:** both caches live inside the container and are lost on a rebuild —
+**Docker:** all caches live inside the container and are lost on a rebuild —
 mount `~/.cache/huggingface` and `~/.cache/cactus-needle` as volumes (or set
 `HF_HOME` to a volume).
 
 Check:
 
 ```bash
-du -sh ~/.cache/huggingface/hub/models--istupakov--parakeet-tdt-0.6b-v3-onnx        ~/.cache/cactus-needle/whistle/2.0.0/whistle.cact
+du -sh ~/.cache/huggingface/hub/models--cstr--cohere-transcribe-2.0-nano-GGUF \
+      ~/.cache/huggingface/hub/models--istupakov--parakeet-tdt-0.6b-v3-onnx \
+      ~/.cache/cactus-needle/whistle/2.0.0/whistle.cact
 huggingface-cli scan-cache | head
 ```
 
@@ -107,14 +154,15 @@ huggingface-cli scan-cache | head
 - **WebUI comes back:** at most `local_check_interval` + 5 s health timeout
   (so ~35 s by default, about 15 s with `local_check_interval = 10`).
 
-Whistle and Parakeet usage is counted as `local` in the usage statistics.
+Whistle, Parakeet and Cohere 2 usage is counted as `local` in the usage
+statistics.
 
 ## Docker
 
-The service can run in a container — including ffmpeg and both local engines.
-A `config.py` does **not** need to be prepared: if it is missing, the container
-creates a default configuration from [`config.example.py`](config.example.py)
-on first start.
+The service can run in a container — including ffmpeg and the local engines
+(Cohere 2, Parakeet, Whistle). A `config.py` does **not** need to be prepared:
+if it is missing, the container creates a default configuration from
+[`config.example.py`](config.example.py) on first start.
 
 ```bash
 docker compose up -d --build
@@ -180,9 +228,9 @@ Enabled local engines load their weights during startup, before the API accepts
 requests. The first transcription therefore does not have to wait for a model
 download or session setup.
 
-- **First start:** downloads the weights (~660 MB for Parakeet + 16.9 MB for
-  Whistle) and can take several minutes. Watch the progress with
-  `docker compose logs -f`.
+- **First start:** downloads the weights (~284 MB Cohere 2 Q4_K + ~640 MB
+  Parakeet + 16.9 MB Whistle, about 940 MB) and can take several minutes. Watch
+  the progress with `docker compose logs -f`.
 - **Later starts:** load from the cache volumes (`hf_cache`, `cactus_cache`) and
   are much faster.
 - **Failures do not abort startup:** if an engine cannot be loaded, the proxy
@@ -191,7 +239,7 @@ download or session setup.
 - **Disable blocking warmup** with `warmup_on_startup = False` in `config.py` if
   you prefer a fast container start and lazy loading.
 
-The healthcheck in `docker-compose.yml` uses `start_period: 600s`, so the first
+The healthcheck in `docker-compose.yml` uses `start_period: 900s`, so the first
 start is not marked unhealthy while the weights are loading.
 
 To pre-download the weights without starting the service (for example before
@@ -211,7 +259,7 @@ This fills the same cache volumes that the service uses.
 | `./recordings/` | `/app/recordings` | Recordings (Opus) + `.txt` — visible directly in the project folder |
 | `./client_logs/` | `/app/client_logs` | Usage statistics per client |
 | Volume `proxy_logs` | `/app/logs` | `error.log` |
-| Volume `hf_cache` | `/root/.cache/huggingface` | Parakeet weights (~640 MB) |
+| Volume `hf_cache` | `/root/.cache/huggingface` | Cohere 2 + Parakeet weights (~284 MB + ~640 MB) |
 | Volume `cactus_cache` | `/root/.cache/cactus-needle` | Whistle (`whistle.cact`, 16.9 MB) |
 
 The two cache volumes survive `docker compose build` and `up --build`, so the
@@ -272,7 +320,7 @@ docker compose build --pull && docker compose up -d   # update
 docker compose down                  # stop (data is kept)
 ```
 
-- Healthcheck: `GET /health` (no API key) — for Docker only, returns `{"status":"ok"}`. The first start can take several minutes while the model weights load (`start_period: 600s`).
+- Healthcheck: `GET /health` (no API key) — for Docker only, returns `{"status":"ok"}`. The first start can take several minutes while the model weights load (`start_period: 900s`).
 - A single worker is hard-coded on purpose: models and state live in the process.
 - Port `5431` is published on all interfaces; restrict it with a firewall if
   needed.
@@ -332,9 +380,9 @@ docker restart whisper-api-proxy
 ```
 
 - The paths are relative to `~/ei23-docker`; `volumes/whisper-proxy/` grows by
-  the model weights (~660 MB) on first use. The enabled engines load their
-  weights during startup, so the first start takes longer; later starts read
-  them from the volumes.
+  the model weights (~940 MB: Cohere 2 Q4_K, Parakeet, Whistle) on first use.
+  The enabled engines load their weights during startup, so the first start
+  takes longer; later starts read them from the volumes.
 - Port `5431` is published so Home Assistant and other LAN clients can connect.
 - The GHCR package is private by default. If the pull fails, see
   [Pulling the image from GHCR](#pulling-the-image-from-ghcr) (`docker login ghcr.io`).
@@ -407,6 +455,8 @@ The project is configured using the `config.py` file. This file contains setting
 *   `openai_api_key`: The API key for the OpenAI API.
 *   `api_clients`: A dictionary of API clients, with each client identified by a unique ID and configured with an API key and a flag to enable/disable saving recordings.
 *   `warmup_on_startup`: Load the weights of the enabled local engines during startup instead of on the first request (default `True`).
+*   `fallback_order`: Local engines to try in order, e.g. `["cohere2", "parakeet", "whistle"]`.
+*   `cohere2_*`: Enable and configure Cohere Transcribe 2 (`model`, `quant`, `language`, `threads`, `device`, `model_path`); see the section above.
 *   `min_audio_duration`: Uploads shorter than this many seconds are treated as empty and are not sent to an engine (default `0.2`; `0` disables the check).
 *   `empty_audio_returns_empty_text`: Answer empty/too-short uploads with HTTP 200 and `{"text": ""}` (default `True`). Set to `False` to return HTTP 400 instead. Unreadable audio always returns 400.
 
@@ -440,6 +490,8 @@ the loader looks for `config.py` next to the source files (or in `data/`).
 *   python-multipart
 *   requests
 *   Uvicorn
+*   numpy / huggingface_hub (model downloads)
+*   CrispASR (Cohere Transcribe 2)
 
 
 Install dependencies using:
