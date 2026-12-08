@@ -70,8 +70,8 @@ services:
       timeout: 5s
       retries: 3
       # Beim ersten Start werden die Modellgewichte geladen, bevor uvicorn
-      # Requests annimmt. Cohere2 + Parakeet sind zusammen ~900 MB; das kann
-      # bei langsamer Leitung einige Minuten dauern.
+      # Requests annimmt. Default ist Cohere2 (~284 MB); mit den optionalen
+      # Engines Parakeet/Whistle sind es bis ~940 MB.
       start_period: 900s
 
     logging:

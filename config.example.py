@@ -9,8 +9,8 @@ whisper_webui_host = "http://localhost:7860/"
 
 # --- Lokale Fallback-Engines -------------------------------------------
 # Reihenfolge, in der lokale Engines probiert werden, bevor OpenAI genutzt
-# wird. Jede Engine lässt sich mit <name>_enabled = False abschalten.
-fallback_order = ["cohere2", "parakeet", "whistle"]
+# wird. Cohere 2 Nano ist der Default; Parakeet/Whistle sind optional/legacy.
+fallback_order = ["cohere2"]
 
 # Cohere Transcribe 2 (Nano 0,45B / 2B) über CrispASR/GGML:
 # 14 Sprachen, 10-ms-Wortzeitstempel, CPU oder GPU. Default ist Nano Q4_K
@@ -25,15 +25,14 @@ cohere2_threads = 4             # 4-8; mehr bringt auf x86 kaum etwas
 cohere2_device = "cpu"          # cpu/cuda/vulkan/hip (GPU-Wheel nötig)
 cohere2_model_path = ""         # optional: vorhandene .gguf statt Download
 
-# Parakeet TDT 0.6B v3: genauer bei Zahlen/Domains, ~640 MB int8.
-#   pip install onnx-asr onnxruntime
-parakeet_enabled = True
+# --- Optionale/legacy Engines (standardmäßig aus) ----------------------
+# Nur nötig, wenn du zusätzlich zu Cohere 2 weitere Fallbacks willst.
+# Zum Aktivieren auf True setzen und in fallback_order aufnehmen.
+parakeet_enabled = False
 parakeet_model = "nemo-parakeet-tdt-0.6b-v3"
 parakeet_quantization = "int8"
 
-# Whistle: 16,9 MB, sehr schnell, 7 Sprachen.
-#   pip install "cactus-needle[mic]"
-whistle_enabled = True
+whistle_enabled = False
 whistle_language = None   # None = Spracherkennung automatisch, sonst z.B. "de"
 
 # Wie oft (Sekunden) die Whisper-WebUI im Hintergrund geprüft wird.

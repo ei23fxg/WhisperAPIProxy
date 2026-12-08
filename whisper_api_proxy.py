@@ -86,7 +86,7 @@ def warmup_local_engines():
         else:
             print("Cohere2: übersprungen (nicht installiert)", flush=True)
 
-    if getattr(config, "whistle_enabled", True):
+    if getattr(config, "whistle_enabled", False):
         if whistle_transcriber.available():
             print("Whistle: lade Modellgewichte …", flush=True)
             if whistle_transcriber.warmup():
@@ -96,7 +96,7 @@ def warmup_local_engines():
         else:
             print("Whistle: übersprungen (nicht installiert)", flush=True)
 
-    if getattr(config, "parakeet_enabled", True):
+    if getattr(config, "parakeet_enabled", False):
         if parakeet_transcriber.available():
             print("Parakeet: lade Modellgewichte …", flush=True)
             if parakeet_transcriber.warmup(
@@ -187,12 +187,12 @@ def _run_local_engine(name: str, audio_file, srt: bool):
 def transcribe_with_local_fallback(audio_file, client_id: str, srt: bool = False):
     """Lokale Fallbacks in konfigurierter Reihenfolge, bevor OpenAI genutzt wird.
 
-    `fallback_order` in config.py bestimmt die Reihenfolge, z. B.
-    ["cohere2", "parakeet", "whistle"]. Jede Engine kann mit
-    `<name>_enabled = False` abgeschaltet werden. Mit srt=True kommt SRT
-    zurück (Wort-Zeitstempel).
+    `fallback_order` in config.py bestimmt die Reihenfolge, standardmäßig
+    ["cohere2"]. Parakeet/Whistle sind optional und müssen dort ergänzt
+    werden. Jede Engine kann mit `<name>_enabled = False` abgeschaltet
+    werden. Mit srt=True kommt SRT zurück (Wort-Zeitstempel).
     """
-    order = getattr(config, "fallback_order", ["cohere2", "parakeet", "whistle"])
+    order = getattr(config, "fallback_order", ["cohere2"])
     for name in order:
         module = {
             "cohere2": cohere_transcriber,

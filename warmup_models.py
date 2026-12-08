@@ -27,7 +27,7 @@ def main() -> int:
         else:
             print("Cohere2 skipped (crispasr not installed)", flush=True)
 
-    if getattr(config, "parakeet_enabled", True):
+    if getattr(config, "parakeet_enabled", False):
         if parakeet_transcriber.available():
             print("Loading Parakeet (int8, CPU) …", flush=True)
             if parakeet_transcriber.warmup(
@@ -41,7 +41,7 @@ def main() -> int:
         else:
             print("Parakeet skipped (onnx-asr not installed)", flush=True)
 
-    if getattr(config, "whistle_enabled", True):
+    if getattr(config, "whistle_enabled", False):
         if whistle_transcriber.available():
             print("Loading Whistle …", flush=True)
             if whistle_transcriber.warmup():
