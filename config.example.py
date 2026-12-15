@@ -6,11 +6,20 @@
 # (docker compose restart whisper-proxy).
 
 whisper_webui_host = "http://localhost:7860/"
+# WebUI-Slot aktiv? False = WebUI komplett überspringen.
+whisper_webui_enabled = True
 
-# --- Lokale Fallback-Engines -------------------------------------------
-# Reihenfolge, in der lokale Engines probiert werden, bevor OpenAI genutzt
-# wird. Cohere 2 Nano ist der Default; Parakeet/Whistle sind optional/legacy.
-fallback_order = ["cohere2"]
+# --- Fallback-Reihenfolge ----------------------------------------------
+# Beliebige Reihenfolge. Einträge:
+#   "webui"             Whisper-WebUI
+#   "cohere2"           lokale Cohere-Engine
+#   "parakeet"/"whistle" optionale/legacy lokale Engines
+#   "openai"            Legacy-Endpunkt (openai_api_url / openai_api_key)
+#   "openai:<name>"     Endpunkt aus openai_fallbacks
+# Fehlt "webui", wird es wie bisher zuerst probiert (whisper_webui_enabled).
+# Beispiel: WebUI -> GPU im LAN -> lokales Nano:
+#   fallback_order = ["webui", "openai:cohere2_gpu", "cohere2"]
+fallback_order = ["webui", "cohere2"]
 
 # Cohere Transcribe 2 (Nano 0,45B / 2B) über CrispASR/GGML:
 # 14 Sprachen, 10-ms-Wortzeitstempel, CPU oder GPU. Default ist Nano Q4_K
@@ -51,12 +60,29 @@ min_audio_duration = 0.2
 # erkannt") statt mit HTTP 400 (False).
 empty_audio_returns_empty_text = True
 
-# OpenAI API key (hardcoded)
+# Legacy-OpenAI-Slot ("openai" in fallback_order)
+# kind "paid"  = nur wenn der Client allow_openai = True hat
+# kind "local" = LAN/self-hosted, immer erlaubt, zählt in der Statistik als local
 openai_api_key = "sk-proj-XXXXXXXXXXXXXXXXXXx"  # Place your API KEY here
-# OpenAI WHISPER API URL
 openai_api_url = "https://api.openai.com/v1/audio/transcriptions"
+openai_kind = "paid"
+openai_model = ""   # leer = model aus dem Request
+
+# Weitere OpenAI-kompatible Endpunkte. In fallback_order als
+# "openai:<name>" referenzieren. kind "local" (LAN/self-hosted) ist auch mit
+# allow_openai = False erlaubt; "paid" nur mit allow_openai = True.
+openai_fallbacks = {
+    # "cohere2_gpu": {
+    #     "url": "http://10.1.1.2:5442/v1/audio/transcriptions",
+    #     "api_key": "DEIN-KEY",
+    #     "model": "cohere2",
+    #     "kind": "local",
+    # },
+}
 
 # API Clients - you can disable
+# allow_openai erlaubt "paid"/OpenAI-Endpunkte; kind="local"-Endpunkte sind
+# davon unabhängig erlaubt.
 api_clients = {
     "felix_test": {"api_key": "sk-1234felix", "save_recordings": True, "allow_openai": True},
     "alice456": {"api_key": "sk-client-alice456", "save_recordings": True, "allow_openai": False},

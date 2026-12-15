@@ -61,8 +61,9 @@ def check_local_service():
         time.sleep(LOCAL_CHECK_INTERVAL)
 
 
-# Start the background thread for checking
-threading.Thread(target=check_local_service, daemon=True).start()
+# Start the background thread for checking (unless the WebUI slot is disabled)
+if getattr(config, "whisper_webui_enabled", True):
+    threading.Thread(target=check_local_service, daemon=True).start()
 
 
 @app.on_event("startup")
@@ -77,7 +78,7 @@ def warmup_local_engines():
         return
 
     # Nur Engines laden, die laut fallback_order überhaupt vorgesehen sind.
-    # Ein __enabled = True allein reicht nicht, sonst würden alte Configs
+    # Ein <name>_enabled = True allein reicht nicht, sonst würden alte Configs
     # weiterhin Parakeet/Whistle herunterladen, obwohl sie nicht genutzt werden.
     order = getattr(config, "fallback_order", ["cohere2"]) or ["cohere2"]
     if isinstance(order, str):
@@ -141,10 +142,13 @@ def get_transcript(audiofile, srt_format: bool):
         return None
 
 
-# Function for transcription with the OpenAI API
-def transcribe_with_openai(audio_file, model: str, client_id: str, srt_format: bool = False):
-    url = config.openai_api_url
-    headers = {"Authorization": f"Bearer {config.openai_api_key}"}
+# Function for transcription with an OpenAI-compatible endpoint
+def transcribe_with_openai(audio_file, model: str, client_id: str, srt_format: bool = False,
+                           url: str | None = None, api_key: str | None = None,
+                           label: str = "OpenAI"):
+    url = url or config.openai_api_url
+    key = config.openai_api_key if api_key is None else api_key
+    headers = {"Authorization": f"Bearer {key}"} if key else {}
     data = {"model": model}
     if srt_format:
         data["response_format"] = "srt"
@@ -158,12 +162,12 @@ def transcribe_with_openai(audio_file, model: str, client_id: str, srt_format: b
                 return response.text.strip()
             return response.json().get("text", "No transcription received.")
         else:
-            print(f"OpenAI API Error: {response.status_code}, {response.text}")
-            log_error(client_id, f"OpenAI API Error: {response.status_code}, {response.text}")
+            print(f"{label} API Error: {response.status_code}, {response.text}")
+            log_error(client_id, f"{label} API Error: {response.status_code}, {response.text}")
             return None
     except requests.RequestException as e:
-        log_error(client_id, f"Error with OpenAI API: {e}")
-        print(f"Error with OpenAI API: {e}")
+        log_error(client_id, f"Error with {label}: {e}")
+        print(f"Error with {label}: {e}")
         return None
 
 
@@ -191,21 +195,144 @@ def _run_local_engine(name: str, audio_file, srt: bool):
     return None
 
 
-def transcribe_with_local_fallback(audio_file, client_id: str, srt: bool = False):
-    """Lokale Fallbacks in konfigurierter Reihenfolge, bevor OpenAI genutzt wird.
+LOCAL_ENGINES = {
+    "cohere2": cohere_transcriber,
+    "parakeet": parakeet_transcriber,
+    "whistle": whistle_transcriber,
+}
 
-    `fallback_order` in config.py bestimmt die Reihenfolge, standardmäßig
-    ["cohere2"]. Parakeet/Whistle sind optional und müssen dort ergänzt
-    werden. Jede Engine kann mit `<name>_enabled = False` abgeschaltet
-    werden. Mit srt=True kommt SRT zurück (Wort-Zeitstempel).
+_WEBUI_ALIASES = {"webui", "whisper_webui", "whisper-webui"}
+_LOCAL_KINDS = {"local", "lan", "selfhosted", "self-hosted", "private", "network", "free"}
+_PAID_KINDS = {"paid", "openai", "cloud", "online", "cost"}
+
+
+def _normalize_order_entry(entry) -> str:
+    name = str(entry).strip()
+    low = name.lower()
+    if low in _WEBUI_ALIASES:
+        return "webui"
+    if low == "openai":
+        return "openai"
+    if low.startswith("openai:"):
+        return f"openai:{name.split(':', 1)[1].strip()}"
+    return low
+
+
+def _fallback_order(allow_openai: bool) -> list[str]:
+    """Effektive Reihenfolge inkl. Alt-Kompatibilität.
+
+    - `webui` kann frei in `fallback_order` stehen. Fehlt es, wird es wie
+      bisher zuerst probiert (sofern nicht `whisper_webui_enabled = False`).
+    - Enthält die Liste keinen `openai`-Eintrag, wird der Legacy-Endpunkt nur
+      bei `allow_openai = True` wie bisher ans Ende gehängt.
+    - Explizite `openai`/`openai:<name>`-Einträge unterdrücken diesen
+      automatischen Zusatz; die Reihenfolge ist dann vollständig explizit.
     """
-    order = getattr(config, "fallback_order", ["cohere2"])
+    raw = getattr(config, "fallback_order", ["webui", "cohere2"])
+    if raw is None:
+        raw = ["webui", "cohere2"]
+    if isinstance(raw, str):
+        raw = [raw]
+
+    webui_enabled = bool(getattr(config, "whisper_webui_enabled", True))
+    order: list[str] = []
+    for entry in raw:
+        name = _normalize_order_entry(entry)
+        if name == "webui" and not webui_enabled:
+            continue
+        if name not in order:
+            order.append(name)
+
+    # Alte Configs kennen kein "webui" in fallback_order und verließen sich
+    # darauf, dass die WebUI immer zuerst kommt.
+    if webui_enabled and "webui" not in order:
+        order.insert(0, "webui")
+
+    has_openai_entry = any(
+        name == "openai" or name.startswith("openai:") for name in order
+    )
+    if allow_openai and not has_openai_entry:
+        order.append("openai")
+    return order
+
+
+def _resolve_openai_endpoint(name: str):
+    """Liefert (url, api_key, model_override, paid, label) oder None."""
+    if name == "openai":
+        url = str(getattr(config, "openai_api_url", "") or "").strip()
+        api_key = str(getattr(config, "openai_api_key", "") or "")
+        model_override = str(getattr(config, "openai_model", "") or "").strip() or None
+        kind = str(getattr(config, "openai_kind", "paid") or "paid").strip().lower()
+        label = "openai"
+    else:
+        endpoint_name = name.split(":", 1)[1]
+        endpoints = getattr(config, "openai_fallbacks", {}) or {}
+        endpoint = endpoints.get(endpoint_name) if isinstance(endpoints, dict) else None
+        if not isinstance(endpoint, dict):
+            log_error("CONFIG", f"Unbekannter OpenAI-Fallback: {endpoint_name}")
+            return None
+        url = str(endpoint.get("url", "") or "").strip()
+        api_key = str(endpoint.get("api_key", "") or "")
+        model_override = str(endpoint.get("model", "") or "").strip() or None
+        kind = str(endpoint.get("kind", "paid") or "paid").strip().lower()
+        label = f"openai:{endpoint_name}"
+
+    if not url:
+        log_error("CONFIG", f"OpenAI-Fallback {label} hat keine url")
+        return None
+
+    paid = kind not in _LOCAL_KINDS
+    if paid and kind not in _PAID_KINDS:
+        log_error(
+            "CONFIG",
+            f"Unbekannter kind {kind!r} für {label}; behandle als 'paid'",
+        )
+    return url, api_key, model_override, paid, label
+
+
+def transcribe_with_fallback_chain(audio_file, client_id: str, srt: bool = False,
+                                   allow_openai: bool = False, model: str = "whisper-1"):
+    """Konfigurierte Fallback-Kette; gibt (text, usage_type) zurück.
+
+    `usage_type` ist "local" (WebUI, lokale Engines, kind="local"-Endpunkte)
+    oder "openai" (kind="paid"-Endpunkte) — passend für die Usage-Statistik.
+    """
+    global local_service_available
+    order = _fallback_order(allow_openai)
+
     for name in order:
-        module = {
-            "cohere2": cohere_transcriber,
-            "parakeet": parakeet_transcriber,
-            "whistle": whistle_transcriber,
-        }.get(name)
+        if name == "webui":
+            if not local_service_available:
+                continue
+            text = get_transcript(audio_file, srt)
+            if text is None:
+                local_service_available = False
+            if text:
+                return text, "local"
+            continue
+
+        if name == "openai" or name.startswith("openai:"):
+            endpoint = _resolve_openai_endpoint(name)
+            if endpoint is None:
+                continue
+            url, api_key, endpoint_model, paid, label = endpoint
+            if paid and not allow_openai:
+                continue
+            text = transcribe_with_openai(
+                audio_file,
+                endpoint_model or model,
+                client_id,
+                srt,
+                url=url,
+                api_key=api_key,
+                label=label,
+            )
+            if text:
+                return text, ("openai" if paid else "local")
+            log_error(client_id, f"Fallback {label} fehlgeschlagen")
+            continue
+
+        module = LOCAL_ENGINES.get(name)
         if module is None:
             log_error(client_id, f"Unbekannte Fallback-Engine: {name}")
             continue
@@ -217,10 +344,19 @@ def transcribe_with_local_fallback(audio_file, client_id: str, srt: bool = False
         text = _run_local_engine(name, audio_file, srt)
         if text:
             print(f"{name}-Fallback für Client {client_id}")
-            return text
+            return text, "local"
         log_error(client_id, f"{name}-Fallback fehlgeschlagen: {module.load_error() or 'kein Text'}")
 
-    return None
+    return None, None
+
+
+def transcribe_with_local_fallback(audio_file, client_id: str, srt: bool = False,
+                                   allow_openai: bool = False, model: str = "whisper-1"):
+    """Kompatibilitäts-Wrapper: liefert nur den Text der Fallback-Kette."""
+    text, _ = transcribe_with_fallback_chain(
+        audio_file, client_id, srt, allow_openai=allow_openai, model=model
+    )
+    return text
 
 
 def save_transcript(save_recordings: bool, filename: str, transcription: str, srt: bool = False):
@@ -345,35 +481,25 @@ async def transcribe_audio(
                 return JSONResponse({"text": f"{filename}.opus"})
             return JSONResponse({"text": f"{filename}.txt"})
 
-        # Decide which service to use
-        global local_service_available
-        if local_service_available:
-            transcription = get_transcript(temp_audio_path, use_srt)
-            if transcription is None:
-                local_service_available = False
-            if transcription:
-                log_usage(client_id, audio_duration, "local")
-                save_transcript(save_recordings, filename, transcription, use_srt)
-                return _build_response(transcription)
-
-        # Fallback 1: lokale Engines (kein Netz, keine Kosten)
-        transcription = transcribe_with_local_fallback(temp_audio_path, client_id, use_srt)
+        # Konfigurierte Kette: WebUI, lokale Engines, OpenAI-kompatible
+        # Endpunkte (auch extern im LAN) in der Reihenfolge aus fallback_order.
+        transcription, usage_type = transcribe_with_fallback_chain(
+            temp_audio_path,
+            client_id,
+            use_srt,
+            allow_openai=allow_openai,
+            model=model,
+        )
         if transcription:
-            log_usage(client_id, audio_duration, "local")
+            log_usage(client_id, audio_duration, usage_type)
             save_transcript(save_recordings, filename, transcription, use_srt)
             return _build_response(transcription)
 
-        # Fallback 2: OpenAI
         if allow_openai:
-            transcription = transcribe_with_openai(temp_audio_path, model, client_id, use_srt)
-            log_usage(client_id, audio_duration, "openai")
-            if transcription:
-                save_transcript(save_recordings, filename, transcription, use_srt)
-                return _build_response(transcription)
-            log_error(client_id, "Transcription failed with OpenAI after local fallback.")
+            log_error(client_id, "Transcription failed after all fallback engines.")
             raise HTTPException(status_code=500, detail="Transcription failed")
 
-        log_error(client_id, "OpenAI API usage is forbidden for this client after local fallback.")
+        log_error(client_id, "OpenAI API usage is forbidden for this client after all fallback engines.")
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="OpenAI API usage is forbidden for this client",

@@ -8,43 +8,85 @@ This project provides an (OpenAI-compatible) proxy API for audio transcriptions.
 *   **Local Service Check:** Periodically checks the availability of the local Whisper WebUI service.
 *   **Cohere Transcribe 2 (default):** Cohere's 14-language model via [CrispASR](https://github.com/CrispStrobe/CrispASR), Nano Q4_K (~284 MB) with 10 ms word timestamps. Runs on CPU, optional GPU.
 *   **Optional legacy engines:** Parakeet and Whistle remain available as opt-in fallbacks, but are disabled by default and no longer required.
-*   **Fallback chain:** local Whisper WebUI → Cohere 2 → OpenAI (only if `allow_openai` is set for the client). Optional legacy Parakeet/Whistle can be inserted.
+*   **Fully configurable fallback order:** `fallback_order` can mix the Whisper WebUI, local engines and any number of OpenAI-compatible endpoints (LAN/GPU or paid cloud).
+*   **Paid vs local endpoints:** endpoints with `kind: "paid"` require a client's `allow_openai: True`; `kind: "local"` (LAN/self-hosted) is always allowed and counted as local usage.
+*   **Fallback chain:** order is fully configurable (WebUI, external GPU, local engines, paid APIs).
 *   **API Key Authentication:** Authenticates clients using API keys.
-*   **Usage Logging:** Logs API usage by client, tracking usage of both the local API and the OpenAI API.
-*   **Client-specific OpenAI API Usage Control:** Allows disabling OpenAI API usage for individual clients.
+*   **Usage Logging:** Logs API usage by client, tracking local usage (WebUI, local engines, LAN endpoints) and paid usage separately.
+*   **Client-specific paid fallback control:** Allows disabling paid/OpenAI-compatible endpoints for individual clients; local-network endpoints are unaffected.
 *   **Usage Endpoint:** Provides a `/usage` endpoint to query daily API usage for each client.
 *   **Audio Recording:** Saves audio recordings to the `recordings` directory (if enabled in the client configuration).
 *   **Opus Conversion:** Converts audio files to Opus format for storage.
 *   **Zero-config Docker start:** If no `config.py` exists, a default one is created automatically on first start.
-*   **Model warmup at startup:** Enabled local engines load their weights before the API accepts requests — no delay on the first transcription.
+*   **Model warmup at startup:** Enabled local engines that are listed in `fallback_order` load their weights before the API accepts requests — no delay on the first transcription.
 *   **Ready for Home Assistant:** Works as a local STT backend via the OpenAI-compatible API, e.g. with [ha-openai-whisper-stt-api](https://github.com/fabio-garavini/ha-openai-whisper-stt-api).
 *   **ei23 DIY Smart Home:** A ready-to-use compose template is included in [`examples/diy-smart-home/`](examples/diy-smart-home/whisper-proxy.yml).
 
-## Local Engines
+## Fallback Order and External Endpoints
 
-**Cohere Transcribe 2 Nano is the default local engine.** Parakeet and Whistle
-are optional legacy fallbacks: they are disabled by default and only needed if
-you want additional fallbacks besides Cohere 2. An engine is only used (and
-warmed up) when it is listed in `fallback_order` and its `<name>_enabled` flag
-is `True`.
+The fallback order is fully configurable. `fallback_order` can contain any mix
+of these entries:
 
-If the Whisper WebUI is unreachable or returns nothing, the proxy tries local
-engines in the order defined by `config.fallback_order` — and only then OpenAI
-(and only if `allow_openai` is enabled for the client):
+- `webui` — the Whisper WebUI
+- `cohere2` — the default local Cohere Transcribe 2 engine
+- `parakeet`, `whistle` — optional legacy local engines
+- `openai` — the legacy OpenAI-compatible endpoint (`openai_api_url` / `openai_api_key`)
+- `openai:<name>` — a named endpoint from `openai_fallbacks`
 
-```text
-Whisper WebUI (GPU) → Cohere 2 (CPU/GPU) → OpenAI
-```
-
-With the optional legacy engines enabled and added to `fallback_order`, the
-chain becomes:
-
-```text
-Whisper WebUI → Cohere 2 → Parakeet → Whistle → OpenAI
-```
+Example: Whisper WebUI on the office PC → Cohere 2 GPU on the office PC over
+the LAN → local Cohere 2 Nano:
 
 ```python
-fallback_order = ["cohere2"]
+fallback_order = ["webui", "openai:cohere2_gpu", "cohere2"]
+
+openai_fallbacks = {
+    "cohere2_gpu": {
+        "url": "http://10.1.1.2:5442/v1/audio/transcriptions",
+        "api_key": "<key>",
+        "model": "cohere2",
+        "kind": "local",    # LAN/self-hosted
+    },
+}
+```
+
+`kind` controls whether an endpoint is paid:
+
+- `"paid"` (default) — only used when the client has `allow_openai: True`;
+  counted as `openai` in the usage statistics.
+- `"local"` — self-hosted/LAN endpoint; allowed regardless of `allow_openai` and
+  counted as `local`.
+
+A single external endpoint can also use the legacy slot:
+
+```python
+fallback_order = ["webui", "openai", "cohere2"]
+openai_kind = "local"
+openai_api_url = "http://10.1.1.2:5442/v1/audio/transcriptions"
+openai_api_key = "<key>"
+```
+
+Rules:
+
+- If `fallback_order` contains no `openai`/`openai:<name>` entry, the legacy
+  OpenAI endpoint is appended at the end only when `allow_openai` is `True`
+  (this preserves the old behavior).
+- If `webui` is missing from `fallback_order`, it is still tried first for
+  backward compatibility, unless `whisper_webui_enabled = False`. List `webui`
+  explicitly to put it at a different position.
+- Local engines also need `<name>_enabled = True`. Remote endpoints need no
+  enable flag, only their entry in the order.
+- Only local models are warmed at startup; remote endpoints are contacted on
+  demand.
+
+### Local Model Configuration
+
+**Cohere Transcribe 2 Nano is the default local engine.** Parakeet and Whistle
+are optional legacy fallbacks and disabled by default.
+
+```python
+whisper_webui_enabled = True
+
+fallback_order = ["webui", "cohere2"]
 
 cohere2_enabled = True
 cohere2_model = "nano"          # "nano" (0.45B) or "2b"
@@ -80,7 +122,8 @@ pip install "cactus-needle[mic]"         # Whistle (~17 MB)
 
 Cohere 2 is enabled by default; Parakeet and Whistle are optional and disabled.
 If a package is missing or an engine is disabled, it is skipped. The status is
-available at `GET /v1/local_service_status` (`cohere2`, `whistle`, `parakeet`).
+available at `GET /v1/local_service_status` (`cohere2`, `whistle`, `parakeet`;
+remote endpoints are not listed there).
 
 ### Cohere Transcribe 2
 
@@ -412,9 +455,10 @@ docker restart whisper-api-proxy
 ### Using it as a Whisper server in Home Assistant
 
 The proxy speaks the OpenAI API (`/v1/audio/transcriptions`) and can therefore
-be used as a speech-to-text engine in Home Assistant. Audio is processed locally
-by the Whisper WebUI or the CPU engines — provided `allow_openai` is disabled
-for the client. The recommended integration is
+be used as a speech-to-text engine in Home Assistant. Audio is processed by the
+configured Whisper WebUI, LAN endpoints or local engines; paid endpoints are
+only used when `allow_openai` is enabled for the client. The recommended
+integration is
 [ha-openai-whisper-stt-api](https://github.com/fabio-garavini/ha-openai-whisper-stt-api)
 ("OpenAI Whisper Cloud", even though the server runs locally).
 
@@ -430,7 +474,7 @@ for the client. The recommended integration is
    |---|---|
    | URL | `http://<server-ip>:5431` |
    | API key | a key from `api_clients` in `config.py` |
-   | Model | `whisper-1` (only forwarded to OpenAI; the local engines ignore it) |
+   | Model | `whisper-1` (forwarded to OpenAI-compatible endpoints; local engines ignore it) |
 
    The URL without a path is correct: the integration appends
    `/v1/audio/transcriptions` automatically. A `/v1/models` endpoint is not
@@ -449,16 +493,17 @@ curl -s http://192.168.1.10:5431/v1/audio/transcriptions \
 
 Notes:
 
-- **Stay fully local:** set `allow_openai: False` for the client. Otherwise the
-  paid OpenAI API is used after the Whisper WebUI and the local engines have
-  failed.
+- **Local vs paid:** `allow_openai: False` blocks paid endpoints only. LAN
+  endpoints with `kind: "local"` are still used. To keep audio entirely on the
+  proxy machine, remove external `openai:*` entries from `fallback_order`.
 - **Streaming upload:** The integration uploads audio while it is still being
   recorded. The proxy handles this normally; if you run into problems, disable
   the option in the integration settings.
-- **Not evaluated:** The proxy currently only knows `file`, `model` and
-  `srt_format`. `prompt`, `temperature`, `language` and `response_format` are
-  ignored. The language is controlled via `whisper_predict_config` (Whisper
-  WebUI) or `whistle_language` (Whistle); Parakeet detects it itself.
+- **Not evaluated:** The proxy currently knows `file`, `model`, `srt_format` and
+  `response_format` (`json`/`srt`/`text`). `prompt`, `temperature` and `language`
+  are ignored. The language is controlled via `whisper_predict_config` (Whisper
+  WebUI), `whistle_language` (Whistle) or `cohere2_language`; Parakeet detects
+  it itself.
 - **Healthcheck:** `curl http://<server-ip>:5431/health` returns
   `{"status":"ok"}` without an API key.
 - **Empty/too-short uploads:** clips shorter than `min_audio_duration` (default
@@ -472,10 +517,15 @@ Notes:
 The project is configured using the `config.py` file. This file contains settings for:
 
 *   `whisper_webui_host`: The host address of the local [Whisper WebUI](https://github.com/jhj0517/Whisper-WebUI) service.
-*   `openai_api_key`: The API key for the OpenAI API.
-*   `api_clients`: A dictionary of API clients, with each client identified by a unique ID and configured with an API key and a flag to enable/disable saving recordings.
-*   `warmup_on_startup`: Load the weights of the enabled local engines during startup instead of on the first request (default `True`).
-*   `fallback_order`: Local engines to try in order. Default is `["cohere2"]`; add `"parakeet"`/`"whistle"` for the optional legacy fallbacks.
+*   `whisper_webui_enabled`: Set to `False` to skip the WebUI slot entirely.
+*   `openai_api_key`: The API key for the legacy OpenAI-compatible endpoint (`openai`).
+*   `openai_api_url`: The URL of the legacy OpenAI-compatible endpoint.
+*   `openai_model`: Optional model override for the legacy `openai` slot; empty uses the request model.
+*   `openai_kind`: `"paid"` (default) or `"local"` for the legacy `openai` endpoint.
+*   `openai_fallbacks`: Named OpenAI-compatible endpoints (`url`, `api_key`, optional `model`, `kind`), referenced as `openai:<name>` in `fallback_order`.
+*   `api_clients`: A dictionary of API clients, with each client identified by a unique ID and configured with an API key, a flag to enable/disable saving recordings and `allow_openai` (paid endpoints only; LAN endpoints with `kind: "local"` are unaffected).
+*   `warmup_on_startup`: Load the weights of enabled local engines that are in `fallback_order` during startup instead of on the first request (default `True`).
+*   `fallback_order`: Ordered fallback chain with `webui`, local engines (`cohere2`, `parakeet`, `whistle`) and `openai`/`openai:<name>` entries. Default is `["webui", "cohere2"]`.
 *   `cohere2_*`: Enable and configure Cohere Transcribe 2 (`model`, `quant`, `language`, `threads`, `device`, `model_path`); see the section above.
 *   `parakeet_enabled` / `whistle_enabled`: Optional legacy engines, disabled by default.
 *   `min_audio_duration`: Uploads shorter than this many seconds are treated as empty and are not sent to an engine (default `0.2`; `0` disables the check).
