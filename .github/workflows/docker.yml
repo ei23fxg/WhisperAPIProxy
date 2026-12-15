@@ -4,6 +4,12 @@ on:
   push:
     branches: [master]
     tags: ["v*"]
+    # Doku-/Beispiel-Änderungen brauchen kein neues Image.
+    # Bei Tag-Pushes werden Path-Filter von GitHub nicht ausgewertet.
+    paths-ignore:
+      - "**.md"
+      - "examples/**"
+      - ".github/**"
   workflow_dispatch:
 
 concurrency:
@@ -57,3 +63,22 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+  cleanup:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      packages: write
+    concurrency:
+      group: container-cleanup
+      cancel-in-progress: false
+
+    steps:
+      # Nur die vier zuletzt gebauten Container-Versionen behalten.
+      - name: Alte Container-Versionen löschen
+        uses: actions/delete-package-versions@v5
+        with:
+          package-name: whisperapiproxy
+          package-type: container
+          min-versions-to-keep: 4
+          token: ${{ secrets.PACKAGE_TOKEN || github.token }}

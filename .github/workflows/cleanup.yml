@@ -1,0 +1,28 @@
+name: Cleanup container versions
+
+on:
+  # Rückstand aufräumen, falls Builds abgebrochen wurden oder länger kein
+  # Image mehr gebaut wurde.
+  schedule:
+    - cron: "0 3 * * 0"
+  workflow_dispatch:
+
+concurrency:
+  group: container-cleanup
+  cancel-in-progress: false
+
+jobs:
+  cleanup:
+    runs-on: ubuntu-latest
+    permissions:
+      packages: write
+
+    steps:
+      # Nur die vier zuletzt gebauten Container-Versionen behalten.
+      - name: Alte Container-Versionen löschen
+        uses: actions/delete-package-versions@v5
+        with:
+          package-name: whisperapiproxy
+          package-type: container
+          min-versions-to-keep: 4
+          token: ${{ secrets.PACKAGE_TOKEN || github.token }}

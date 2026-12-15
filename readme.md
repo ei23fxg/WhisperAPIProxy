@@ -342,7 +342,23 @@ docker compose down -v          # warning: also deletes the model caches
 The repo contains `.github/workflows/docker.yml`: on every push to `master`
 (and for tags `v*`) the image is built and pushed to
 `ghcr.io/ei23fxg/whisperapiproxy`. Tags are `master`, `latest`, `sha-<short>`
-and, for Git tags, `1.2.3` and `1.2`.
+and, for Git tags, `1.2.3` and `1.2`. Pushes that only change documentation,
+`examples/` or `.github/` do not trigger a new image build.
+
+### Image retention
+
+Only the **four newest** container versions are kept. Older versions are
+deleted automatically after each successful build by a cleanup job in
+`docker.yml`, and a weekly workflow (`.github/workflows/cleanup.yml`) removes
+any leftover versions. The `latest` and `master` tags move to the newest
+version automatically.
+
+If the cleanup fails with `403`/permission errors, grant the repository
+Admin access to the package under GitHub → **Packages** →
+`whisperapiproxy` → *Package settings* → *Manage Actions Access*, or add a
+repository secret `PACKAGE_TOKEN` (PAT with `delete:packages` and
+`read:packages`). Without that secret the action uses `GITHUB_TOKEN` with
+`packages: write`.
 
 After the first run: GitHub → **Packages** → `whisperapiproxy` → *Package
 settings*. By default the package is **private** — either make it public there
