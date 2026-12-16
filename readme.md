@@ -103,8 +103,12 @@ parakeet_quantization = "int8"
 whistle_enabled = False
 whistle_language = None   # None = auto-detect, otherwise e.g. "de"
 
-# Interval (seconds) at which the WebUI is checked (failover after an outage)
+# Interval (seconds) at which the WebUI and monitored endpoints are checked
 local_check_interval = 30
+
+# Short connect timeout so an offline LAN PC is skipped quickly
+remote_connect_timeout = 2
+remote_read_timeout = 300
 
 # Load the local model weights during startup instead of on the first request
 warmup_on_startup = True
@@ -209,10 +213,24 @@ huggingface-cli scan-cache | head
 
 ### Failover timings
 
-- **WebUI goes down:** the next request that fails switches to the local engines
-  immediately (no waiting for the poll tick).
-- **WebUI comes back:** at most `local_check_interval` + 5 s health timeout
-  (so ~35 s by default, about 15 s with `local_check_interval = 10`).
+- **WebUI / remote endpoints unreachable:** a background thread checks them
+  every `local_check_interval` seconds (default 30 s). Endpoints that do not
+  respond are marked unavailable and skipped; the next request goes straight to
+  the following entry/local model.
+- **Local OpenAI-compatible endpoints (`kind: "local"`)** are checked by default
+  with a GET on `scheme://host:port/health`. Any HTTP response counts as
+  reachable; connection errors/timeouts count as unavailable. Override with
+  `health_url`, or disable the check with `health_check: false`.
+- **Paid endpoints (`kind: "paid"`)** are not polled by default; they still use
+  the short connect timeout.
+- **First request during an outage:** before the next poll marks an endpoint
+  offline, the attempt is bounded by `remote_connect_timeout` (default 2 s), not
+  by the long read timeout. Once the health check has seen the outage, requests
+  skip the endpoint immediately.
+- **WebUI comes back / remote endpoint recovers:** within
+  `local_check_interval` (+ the short health timeout), so ~30–35 s by default.
+- **Logs:** availability changes are printed, and a successful fallback logs
+  the engine name (e.g. `openai:cohere2_gpu` or `cohere2`).
 
 Whistle, Parakeet and Cohere 2 usage is counted as `local` in the usage
 statistics.
@@ -300,6 +318,9 @@ that are enabled but not in `fallback_order` are not loaded.
   allowed for the client).
 - **Disable blocking warmup** with `warmup_on_startup = False` in `config.py` if
   you prefer a fast container start and lazy loading.
+- **Initial remote check:** local OpenAI-compatible endpoints are checked once
+  during startup (bounded by `remote_connect_timeout`), so the first requests
+  already skip an offline office PC.
 
 The healthcheck in `docker-compose.yml` uses `start_period: 900s`, so the first
 start is not marked unhealthy while the weights are loading.
@@ -534,11 +555,13 @@ The project is configured using the `config.py` file. This file contains setting
 
 *   `whisper_webui_host`: The host address of the local [Whisper WebUI](https://github.com/jhj0517/Whisper-WebUI) service.
 *   `whisper_webui_enabled`: Set to `False` to skip the WebUI slot entirely.
+*   `local_check_interval`: Seconds between availability checks for the WebUI and monitored local OpenAI-compatible endpoints (default `30`).
+*   `remote_connect_timeout` / `remote_read_timeout`: Connect/read timeouts in seconds for WebUI and OpenAI-compatible endpoints (default `2` / `300`).
 *   `openai_api_key`: The API key for the legacy OpenAI-compatible endpoint (`openai`).
 *   `openai_api_url`: The URL of the legacy OpenAI-compatible endpoint.
 *   `openai_model`: Optional model override for the legacy `openai` slot; empty uses the request model.
 *   `openai_kind`: `"paid"` (default) or `"local"` for the legacy `openai` endpoint.
-*   `openai_fallbacks`: Named OpenAI-compatible endpoints (`url`, `api_key`, optional `model`, `kind`), referenced as `openai:<name>` in `fallback_order`.
+*   `openai_fallbacks`: Named OpenAI-compatible endpoints (`url`, `api_key`, optional `model`, `kind`, `health_url`, `health_check`), referenced as `openai:<name>` in `fallback_order`.
 *   `api_clients`: A dictionary of API clients, with each client identified by a unique ID and configured with an API key, a flag to enable/disable saving recordings and `allow_openai` (paid endpoints only; LAN endpoints with `kind: "local"` are unaffected).
 *   `warmup_on_startup`: Load the weights of enabled local engines that are in `fallback_order` during startup instead of on the first request (default `True`).
 *   `fallback_order`: Ordered fallback chain with `webui`, local engines (`cohere2`, `parakeet`, `whistle`) and `openai`/`openai:<name>` entries. Default is `["webui", "cohere2"]`.

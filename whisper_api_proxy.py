@@ -9,6 +9,8 @@ import tempfile
 import requests
 import threading
 import time
+import httpx
+from urllib.parse import urlsplit
 from gradio_client import Client, handle_file
 from typing import Optional
 import cohere_transcriber
@@ -44,9 +46,21 @@ SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 # Global variable for the status of the local service
 local_service_available = False
 
+# Erreichbarkeit der OpenAI-kompatiblen Endpunkte, die per Healthcheck
+# überwacht werden (Label -> bool). Wird vom Hintergrund-Thread aktualisiert.
+remote_service_available: dict[str, bool] = {}
+remote_health_enabled: set[str] = set()
+
 # Wie oft der Hintergrund-Thread die Whisper-WebUI prüft (Sekunden).
 # Damit ist auch die Umschaltzeit nach einem Ausfall begrenzt.
 LOCAL_CHECK_INTERVAL = int(getattr(config, "local_check_interval", 30))
+
+
+def _remote_connect_timeout() -> float:
+    try:
+        return max(0.5, float(getattr(config, "remote_connect_timeout", 2) or 2))
+    except (TypeError, ValueError):
+        return 2.0
 
 
 # Function to periodically check the local service
@@ -54,10 +68,19 @@ def check_local_service():
     global local_service_available
     while True:
         try:
-            response = requests.get(config.whisper_webui_host, timeout=5)
-            local_service_available = response.status_code == 200
+            response = requests.get(
+                config.whisper_webui_host,
+                timeout=(_remote_connect_timeout(), 5),
+            )
+            available = response.status_code == 200
         except requests.RequestException:
-            local_service_available = False
+            available = False
+        if available != local_service_available:
+            print(
+                f"Whisper-WebUI: {'erreichbar' if available else 'nicht erreichbar'}",
+                flush=True,
+            )
+        local_service_available = available
         time.sleep(LOCAL_CHECK_INTERVAL)
 
 
@@ -121,7 +144,19 @@ def warmup_local_engines():
 # Function for transcription with the local service
 def get_transcript(audiofile, srt_format: bool):
     try:
-        client = Client(config.whisper_webui_host)
+        # Kurzer Verbindungs-Timeout: Ist der Büro-PC aus, soll der Aufruf
+        # schnell scheitern und nicht die Transkription blockieren.
+        client = Client(
+            config.whisper_webui_host,
+            httpx_kwargs={
+                "timeout": httpx.Timeout(
+                    connect=_remote_connect_timeout(),
+                    read=float(getattr(config, "remote_read_timeout", 300) or 300),
+                    write=30.0,
+                    pool=5.0,
+                )
+            },
+        )
         # Make a copy to avoid modifying the global config dict directly
         predict_config = config.whisper_predict_config.copy()
         predict_config["files"] = [handle_file(audiofile)]
@@ -156,7 +191,16 @@ def transcribe_with_openai(audio_file, model: str, client_id: str, srt_format: b
     try:
         with open(audio_file, "rb") as audio_fp:
             files = {"file": (os.path.basename(audio_file), audio_fp, "application/octet-stream")}
-            response = requests.post(url, headers=headers, files=files, data=data, timeout=300)
+            response = requests.post(
+                url,
+                headers=headers,
+                files=files,
+                data=data,
+                timeout=(
+                    _remote_connect_timeout(),
+                    float(getattr(config, "remote_read_timeout", 300) or 300),
+                ),
+            )
         if response.status_code == 200:
             if srt_format:
                 return response.text.strip()
@@ -290,6 +334,100 @@ def _resolve_openai_endpoint(name: str):
     return url, api_key, model_override, paid, label
 
 
+def _as_bool(value) -> bool:
+    if isinstance(value, str):
+        return value.strip().lower() not in ("", "0", "false", "no", "off")
+    return bool(value)
+
+
+def _default_health_url(url: str) -> str:
+    parts = urlsplit(url)
+    if not parts.scheme or not parts.netloc:
+        return url
+    return f"{parts.scheme}://{parts.netloc}/health"
+
+
+def _remote_health_targets():
+    """Yield (label, health_url) für Endpunkte, die überwacht werden sollen.
+
+    kind="local" wird standardmäßig per GET auf /health geprüft (jede
+    HTTP-Antwort zählt als erreichbar). kind="paid" ist standardmäßig nicht
+    im Healthcheck; beides lässt sich per health_check/health_url steuern.
+    """
+    endpoints = getattr(config, "openai_fallbacks", {}) or {}
+    if isinstance(endpoints, dict):
+        for name, endpoint in endpoints.items():
+            if not isinstance(endpoint, dict):
+                continue
+            url = str(endpoint.get("url", "") or "").strip()
+            if not url:
+                continue
+            kind = str(endpoint.get("kind", "paid") or "paid").strip().lower()
+            use_health = kind in _LOCAL_KINDS
+            health_flag = endpoint.get("health_check")
+            if health_flag is not None:
+                use_health = _as_bool(health_flag)
+            explicit = str(endpoint.get("health_url", "") or "").strip()
+            if explicit and health_flag is None:
+                use_health = True
+            if use_health:
+                yield f"openai:{name}", explicit or _default_health_url(url)
+
+    legacy_url = str(getattr(config, "openai_api_url", "") or "").strip()
+    if legacy_url:
+        kind = str(getattr(config, "openai_kind", "paid") or "paid").strip().lower()
+        use_health = kind in _LOCAL_KINDS
+        health_flag = getattr(config, "openai_health_check", None)
+        if health_flag is not None:
+            use_health = _as_bool(health_flag)
+        explicit = str(getattr(config, "openai_health_url", "") or "").strip()
+        if explicit and health_flag is None:
+            use_health = True
+        if use_health:
+            yield "openai", explicit or _default_health_url(legacy_url)
+
+
+def _check_remote_services_once():
+    for label, health_url in _remote_health_targets():
+        previous = remote_service_available.get(label)
+        try:
+            response = requests.get(
+                health_url,
+                timeout=(_remote_connect_timeout(), 3),
+                stream=True,
+            )
+            response.close()
+            available = True
+        except requests.RequestException:
+            available = False
+        remote_health_enabled.add(label)
+        remote_service_available[label] = available
+        if available != previous:
+            print(
+                f"{label}: {'erreichbar' if available else 'nicht erreichbar'}",
+                flush=True,
+            )
+
+
+def check_remote_services():
+    while True:
+        try:
+            _check_remote_services_once()
+        except Exception as exc:  # noqa: BLE001 - Thread darf nicht sterben
+            print(f"Remote-Healthcheck fehlgeschlagen: {exc}", flush=True)
+        time.sleep(LOCAL_CHECK_INTERVAL)
+
+
+@app.on_event("startup")
+def start_remote_health_checks():
+    """Erreichbarkeit der OpenAI-kompatiblen Endpunkte vor dem Serving prüfen."""
+    try:
+        _check_remote_services_once()
+    except Exception as exc:  # noqa: BLE001 - Startup darf daran nicht scheitern
+        print(f"Initialer Remote-Healthcheck fehlgeschlagen: {exc}", flush=True)
+    threading.Thread(target=check_remote_services, daemon=True).start()
+
+
 def transcribe_with_fallback_chain(audio_file, client_id: str, srt: bool = False,
                                    allow_openai: bool = False, model: str = "whisper-1"):
     """Konfigurierte Fallback-Kette; gibt (text, usage_type) zurück.
@@ -308,6 +446,7 @@ def transcribe_with_fallback_chain(audio_file, client_id: str, srt: bool = False
             if text is None:
                 local_service_available = False
             if text:
+                print(f"webui-Fallback für Client {client_id}", flush=True)
                 return text, "local"
             continue
 
@@ -317,6 +456,8 @@ def transcribe_with_fallback_chain(audio_file, client_id: str, srt: bool = False
                 continue
             url, api_key, endpoint_model, paid, label = endpoint
             if paid and not allow_openai:
+                continue
+            if label in remote_health_enabled and remote_service_available.get(label) is False:
                 continue
             text = transcribe_with_openai(
                 audio_file,
@@ -328,7 +469,12 @@ def transcribe_with_fallback_chain(audio_file, client_id: str, srt: bool = False
                 label=label,
             )
             if text:
+                if label in remote_health_enabled:
+                    remote_service_available[label] = True
+                print(f"{label}-Fallback für Client {client_id}", flush=True)
                 return text, ("openai" if paid else "local")
+            if label in remote_health_enabled:
+                remote_service_available[label] = False
             log_error(client_id, f"Fallback {label} fehlgeschlagen")
             continue
 

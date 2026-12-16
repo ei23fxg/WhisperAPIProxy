@@ -44,8 +44,9 @@ parakeet_quantization = "int8"
 whistle_enabled = False
 whistle_language = None   # None = Spracherkennung automatisch, sonst z.B. "de"
 
-# Wie oft (Sekunden) die Whisper-WebUI im Hintergrund geprüft wird.
-# Bestimmt, wie lange die Rückkehr zu Whisper nach einem Ausfall dauert.
+# Wie oft (Sekunden) die Whisper-WebUI und die überwachten OpenAI-kompatiblen
+# Endpunkte im Hintergrund geprüft werden. Bestimmt, wie lange die Rückkehr
+# bzw. das Erkennen eines Ausfalls dauert.
 local_check_interval = 30
 
 # Lokale Modellgewichte beim Containerstart laden (blockierend), nicht erst
@@ -60,6 +61,12 @@ min_audio_duration = 0.2
 # erkannt") statt mit HTTP 400 (False).
 empty_audio_returns_empty_text = True
 
+# Timeouts (Sekunden) für OpenAI-kompatible Endpunkte. Der kurze Connect-
+# Timeout sorgt dafür, dass ein ausgeschalteter LAN-Rechner schnell
+# übersprungen wird, statt die Transkription zu blockieren.
+remote_connect_timeout = 2
+remote_read_timeout = 300
+
 # Legacy-OpenAI-Slot ("openai" in fallback_order)
 # kind "paid"  = nur wenn der Client allow_openai = True hat
 # kind "local" = LAN/self-hosted, immer erlaubt, zählt in der Statistik als local
@@ -67,6 +74,9 @@ openai_api_key = "sk-proj-XXXXXXXXXXXXXXXXXXx"  # Place your API KEY here
 openai_api_url = "https://api.openai.com/v1/audio/transcriptions"
 openai_kind = "paid"
 openai_model = ""   # leer = model aus dem Request
+# optional für den Legacy-Slot: eigener Healthcheck (Default: nur bei kind=local)
+# openai_health_url = "http://host:port/health"
+# openai_health_check = True
 
 # Weitere OpenAI-kompatible Endpunkte. In fallback_order als
 # "openai:<name>" referenzieren. kind "local" (LAN/self-hosted) ist auch mit
@@ -77,6 +87,10 @@ openai_fallbacks = {
     #     "api_key": "DEIN-KEY",
     #     "model": "cohere2",
     #     "kind": "local",
+    #     # Default-Healthcheck für kind=local: scheme://host:port/health.
+    #     # Jede HTTP-Antwort gilt als erreichbar, Verbindungsfehler nicht.
+    #     # "health_url": "http://10.1.1.2:5442/health",
+    #     # "health_check": True,   # false = nicht pollen
     # },
 }
 
